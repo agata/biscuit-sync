@@ -1,12 +1,22 @@
 # Security
 
-Report vulnerabilities privately via GitHub Security → Report a vulnerability. ログイン情報、トークン、個人の設定やバックアップをIssueやテストに含めないでください。
+**English** · [日本語](SECURITY.ja.md) · [README](README.md)
 
-| 想定する問題 | 実装済みの対策 | 運用時の確認事項 |
+## Report a vulnerability
+
+Use GitHub’s [private vulnerability report form](https://github.com/agata/biscuit-sync/security/advisories/new). Keep credentials, tokens, personal settings and backups out of issues and tests. Use synthetic data to demonstrate a problem.
+
+## What server operators can see
+
+Operators can read synced workspaces. URLs may contain sensitive information. Clients should show the destination and scope before switching servers and wait for the user to choose before sending any data. Keep real data, administrative details, block lists and environment-specific settings out of the public repository.
+
+## Controls and operator responsibilities
+
+| Risk | Built-in controls | What to check |
 |---|---|---|
-| 不正な認証要求による負荷 | パスワード経路なし。新規登録は既定で無効。Turnstile、送信・照合・更新の個別制限、宛先別上限、署名検証 | WAF、アラート、接続数上限、共有IPと通常利用への影響を実地確認 |
-| 別の所有者の設定が見える | 認証済み端末から所有者を決定。読み書き時に再照合。通知は版番号のみ | 端末の登録・失効・退会と、接続中に権限が変更された場合の独立レビュー |
-| 編集中の上書きや二重保存 | 版番号を条件に保存。直近の変更IDと本文を照合 | 復帰時の比較、実バックアップの復元と切り戻し試験 |
-| 設定や秘密情報の漏えい | 認証トークンに32バイトの乱数を使い、DBにはSHA-256のダイジェストを保持。メールとコードは用途別の秘密鍵でHMACを計算。本文と認証情報をアプリログに出力しない | 接続先ごとのOS保管庫、HTTPS限定、外部へのリダイレクト拒否、監視ログの検査、設定の各値の検証 |
+| Excess authentication traffic | No password endpoints. Registration defaults to off. Email mode uses Turnstile, separate request, verification and refresh limits, recipient quotas and signature checks. | Review WAF rules, alerts and connection limits. Test sign-ins from shared IPs. |
+| Access to another owner's settings | The authenticated device determines ownership. Reads and writes recheck authorization. Notifications carry only the revision. | Independently review enrollment, revocation, account removal and permission changes during active connections. |
+| Overwrites and duplicate writes | Writes check the revision, last change ID and workspace digest. | Test comparisons after resuming. Verify backups by restoring them in an isolated environment. |
+| Exposure of credentials or settings | Tokens use 32 random bytes. D1 stores SHA-256 token digests. Address and code verification use separate HMAC keys. Application logs omit request bodies and credentials. | Check OS credential storage per destination, HTTPS enforcement, rejection of external redirects, monitoring logs and validation of workspace fields. |
 
-同期設定は運営者から不可視になる仕組みを含みません。同期対象のURLなどにも機密情報が含まれる場合があります。セルフホストに変更するときは送信先と対象を本人に表示し、選択前には送信しないこと。公開リポジトリに実データ、管理情報、遮断対象、環境固有の設定を含めないこと。
+See [Authentication and rate limits](AUTH.md) for session lifetimes, quotas and deployment checks.

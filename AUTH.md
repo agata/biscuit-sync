@@ -1,48 +1,56 @@
-# Biscuit Sync の認証と負荷制御
+# Authentication and rate limits
 
-公式用のメール認証とセルフホスト用の端末認証は、同じソースから別モードでビルドする。公式サービスは空のDBから開始する。
+**English** · [日本語](AUTH.ja.md) · [README](README.md)
 
-## 構成
+The official service uses email verification. Self-hosted installations default to device tokens. Both modes use the same source code, with separate builds and databases. The official service starts with an empty database.
 
-- 通常の `npm run build` は device モード。メール認証の経路は404。あらかじめ登録された端末トークンだけを許可する。
-- `npm run build -- --mode email` は email モード。Cloudflare Email Service の送信バインディングを利用し、device モードのトークンを受け付けない。パスワードの登録、ログイン、変更、復旧の経路は提供しない。
-- `npm run test:email` は email モードのビルドと模擬サービスを使った試験。テスト用の登録許可と受信箱は本番のコードに含めない。
-- 実環境を作る際はプロジェクトごとにDB、鍵、Worker名、レート制限の名前空間を分ける。メール用の設定値は下表の通り。バインディングに実値を直接記述しない。新規登録は ALLOW_REGISTRATION が明示的に true のときのみ有効。既存サービスの登録情報に依存しない。
+## Configuration
 
-| 設定 | 役割 |
+- `npm run build` builds device mode by default. Only provisioned device tokens work. Email authentication routes return `404`.
+- `npm run build -- --mode email` builds email mode. It uses the Cloudflare Email Service binding and rejects device-mode tokens. There are no password registration, login, change or recovery endpoints.
+- `npm run test:email` builds email mode and runs tests with mock services. Test registration overrides and the mock inbox stay out of production.
+
+Give each environment its own database, keys, Worker name and rate limit namespaces. Keep secret values out of source files. Registration requires the `ALLOW_REGISTRATION` binding to be explicitly set to `true`. The new service does not use previous account records.
+
+| Secret binding | Purpose |
 |---|---|
-| MAIL_FROM | 配信元の確認済みアドレス |
-| TURNSTILE_HOST / TURNSTILE_SITE_KEY / TURNSTILE_SECRET | 同期APIのホスト名、公開用サイトキーとTurnstile検証用の秘密鍵 |
-| ADDRESS_KEY | メール照合値の鍵。再デプロイ間で保持する |
-| CODE_KEY | 受付IDとコードを別々の入力で認証する鍵 |
-| SESSION_KEY | アクセス用と更新用を区別して署名する鍵 |
+| `MAIL_FROM` | Verified sender address |
+| `TURNSTILE_HOST` | Hostname serving the sync API and challenge |
+| `TURNSTILE_SITE_KEY` | Public Turnstile site key |
+| `TURNSTILE_SECRET` | Secret for server-side Turnstile verification |
+| `ADDRESS_KEY` | Identifies normalized email addresses across deployments |
+| `CODE_KEY` | Authenticates challenge IDs and verification codes with separate inputs |
+| `SESSION_KEY` | Signs access and refresh tokens with distinct purposes |
 
-最後の3つにはそれぞれ独立した32バイト以上の安全な乱数を符号化して使う。ADDRESS_KEY の紛失や単純な交換で既存IDを検索できなくなるため、事前に鍵保全と再索引の手順を検証する。SESSION_KEY の変更は利用中の全セッションに影響する。
+For each of the last three keys, encode at least 32 independently generated random bytes from a cryptographically secure source. Back up the keys and test reindexing before rotation. Losing or simply replacing `ADDRESS_KEY` breaks lookups for existing identities. Changing `SESSION_KEY` affects every active session.
 
-## クライアントの手順
+## Client flow
 
-1. コード送信のときだけ、同一オリジンの GET /v1/auth/challenge を隔離ウィンドウで開いてTurnstileを実施する。action は `biscuit_sync_email`。取得したトークンを email、purpose と一緒に JSON で request へ送る。サーバーは [Siteverify](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/) の応答の成功、ホスト名、action を確認し、通信失敗時には送信を保留する。
-2. purpose は login または register。login は有効でメール確認済みのアカウントへのログインに限定し、未登録なら空のアカウントを作らない。register は未登録アドレスに限定する。アドレスは前後の空白を除き小文字に統一する。ドットやプラス記号は保持する。未対応形式・重複・本人情報変更は移行を止めて確認する。
-3. 202 は「受付」を表す。アカウントの有無、利用停止、宛先別制限、配信の成否は応答から判定できないようにしている。画面には「利用できるアドレスの場合は確認コードが届きます」と案内する。challengeId はセッション内に保持し、自動再送はしない。
-4. 受信した8桁を先頭の0も含めて文字列で verify に渡す。受付から5分間、最大5回。照合とセッション発行は [D1 のバッチ](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch) で一括処理し、1回しか成功しない。アドレスや所有者をクライアントから再指定できない。
-5. 成功応答は owner、accessToken、refreshToken、expiresIn（秒）。トークンはメインプロセスで扱い、接続先・所有者別にOS保管庫に保存する。アクセス用は最長1時間、更新は最初の発行から最長30日。refresh は同一端末で直列に行い、応答の組に差し替えて通知へ再接続し、再取得する。古い組の再利用は不可。更新応答が失われたときは再認証が必要になる可能性がある。通信障害・429・503でローカル編集を破棄しない。
-6. 有効なアクセストークンで logout を行うと該当端末だけ失効する。既存のWebSocketは次回通知前に再判定する。クライアントも接続を閉じる。
+1. When requesting a code, open `GET /v1/auth/challenge` on the API origin in an isolated window. Complete Turnstile with the action `biscuit_sync_email`. Send the resulting token as `turnstile` with `email` and `purpose` in a JSON body to `POST /v1/auth/request`. The server checks success, hostname and action through [Siteverify](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/). If verification is unavailable, the server does not send a code.
+2. Choose `login` for an existing active account with a verified email, or `register` for an unused address. Logging in cannot create an empty account. Addresses are trimmed and lowercased. Dots and plus signs are preserved. Resolve unsupported formats, duplicates or identity changes before proceeding.
+3. A `202` response acknowledges the request. It does not disclose whether the account exists, is blocked, has reached its address limit or received an email. Tell the user “If this address is eligible, you’ll receive a verification code.” Keep the `challengeId` in the current session and avoid automatic resends.
+4. Send the `challengeId` and the eight-digit `code` as strings to `POST /v1/auth/verify`. Preserve leading zeros. Each challenge allows up to five attempts in five minutes and can succeed once. A [D1 batch](https://developers.cloudflare.com/d1/worker-api/d1-database/#batch) verifies the code and issues the session together. The client cannot change the address or owner during verification.
+5. Success returns `owner`, `accessToken`, `refreshToken` and `expiresIn` in seconds. Handle tokens in the main process and keep them in the OS credential store by destination and owner. An access token lasts up to one hour. The refresh window ends 30 days after the original session starts.
+6. Serialize calls to `POST /v1/auth/refresh` per device. Replace both tokens, reconnect to notifications and fetch the current state. The previous pair cannot be reused. A lost response may require a new sign-in. Preserve local edits on network errors, `429` or `503`.
+7. Call `POST /v1/logout` with a valid access token to revoke that device's session. Close the client WebSocket. The server rechecks existing sockets before the next notification.
 
-## 初期制限と残る課題
+## Limits and operational checks
 
-| 対象 | 制限 |
+| Scope | Limit |
 |---|---|
-| 送信元IP別の request / verify / refresh | 毎分6 / 30 / 90。互いに独立。超過は429とRetry-After |
-| 同一宛先 | 60秒に1通、直近1時間に5通。送信失敗も枠を消費 |
-| 全体 | 直近60秒で60通、直近24時間で950通まで。新規登録はうち750通まで。宛先別とともにD1で予約を直列化 |
-| 認証本文 | 最大4096バイト |
+| Per source IP | Independent limits of 6 code requests, 30 verification attempts and 90 refreshes per minute. Responses over the limit carry `429` and `Retry-After`. |
+| Per recipient | One email per 60 seconds and five per rolling hour. Delivery failures consume quota. |
+| All recipients | 60 emails per rolling minute and 950 per rolling 24 hours, including at most 750 registration emails. D1 serializes recipient and global reservations. |
+| Authentication request body | 4,096 bytes |
 
-[Workersのレート制限](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) は拠点ごとの概算。通常の同期には送信・照合の制限を適用しない。署名が不正な受付IDやメールモードのトークンはD1の照会前に拒否する。DBにはコードやメールアドレスの平文を認証用に保存しない。期限切れの受付履歴は1時間経過後に後続の送信要求で順次整理する。同期データ内に利用者が含めたメールアドレスは別扱い。
+[Workers rate limits](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/) are approximate and local to each location. The code request and verification limits do not apply to normal sync. Invalid challenge signatures and invalid email-mode token signatures are rejected before a D1 lookup.
 
-Turnstileを通過した第三者による送信要求は残りうる。共有IPや宛先枠の消費によるログインへの影響をベータで確認する。公開前に独自ドメイン側で未使用の認証経路の遮断、分散アクセス対策、通知・監視、メール配信の失敗率を検証する。サービス側制限の実装はWAFの設定を変更しない。
+Authentication records do not store plaintext email addresses or codes. Subsequent delivery requests remove records at least 24 hours old in batches. Workspace content may independently contain email addresses.
 
-## 検証環境
+A third party who completes Turnstile can still request a code. Check the effect of shared IPs and exhausted recipient quotas on legitimate sign-ins. Before opening registration, review unused authentication routes, protection against distributed traffic, monitoring, alerts and email delivery failures. Application limits do not configure a WAF.
 
-`npm run build -- --mode qa` は独立した Worker と制限枠を使う。環境変数 `SYNC_QA_HOST` には検証専用ホスト（sync-qa. で始まる名前）、`SYNC_QA_DATABASE_ID` には新規に割り当てた検証専用D1のIDを指定する。IDと実際のデータベース名は配備前に必ず照合する。新規登録、workers.dev、プレビューURL、Workerのログ収集は無効。メールの本文プレビューも送信サブドメインで別途無効にする。
+## QA environment
 
-鍵、Turnstile、メール送信サブドメイン、テストユーザーはすべて検証環境専用にする。公開登録は行わず、許可されたテストアドレスの照合値だけを登録する。テストに実利用者のデータを持ち込まない。本番に検証環境のDBや鍵を流用しない。
+`npm run build -- --mode qa` uses a separate Worker and rate limit namespaces. Set `SYNC_QA_HOST` to a dedicated hostname starting with `sync-qa.` and `SYNC_QA_DATABASE_ID` to a new QA D1 database ID. Match the ID to the intended database name before deployment. Registration, `workers.dev`, preview URLs and Worker observability are disabled. Disable message previews separately on the sending subdomain.
+
+Use separate keys, Turnstile settings, sender subdomain and test identities for QA. Provision only the lookup values of approved test addresses. Keep customer data out of tests and never reuse QA databases or keys in production.
