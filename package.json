@@ -1,0 +1,29 @@
+{
+  "name": "biscuit-sync",
+  "private": true,
+  "version": "0.1.0-dev",
+  "type": "module",
+  "engines": {
+    "node": "^22.23.0 || ^24.22.0 || ^26.12.0"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "npm run typecheck && npm run test:email && npm run build && node --test test/worker.test.mjs test/rehearse.test.mjs",
+    "rehearse": "node tools/rehearse.mjs",
+    "build": "cf build",
+    "test:email": "npm run build -- --mode email && node --test test/auth.test.mjs"
+  },
+  "dependencies": {
+    "hono": "5.0.3"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.0.3",
+    "@cloudflare/workers-types": "5.20261214.1",
+    "cf": "1.1.0",
+    "miniflare": "5.20261210.0",
+    "typescript": "5.9.3",
+    "vite": "8.4.4",
+    "ws": "8.23.1"
+  },
+  "license": "Apache-2.0"
+}

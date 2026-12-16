@@ -1,0 +1,16 @@
+node_modules/
+.cf/
+.dev.vars*
+.env*
+dist/
+*.db*
+*.sqlite*
+*.jsonl
+.cloudflare/
+*.log
+*.pem
+*.key
+*.csv
+.local/
+backups/
+exports/
