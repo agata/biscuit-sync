@@ -1,6 +1,6 @@
 # Biscuit Sync
 
-[English](README.md) · **日本語**
+[English](README.md) · **日本語** · [変更履歴（英語）](CHANGELOG.md)
 
 Biscuit Sync は、Biscuit 2.2.14 以降で親タブ、グループ、端末に依存しない設定を同期するサービスです。公式サービスではメールで届く確認コードを使います。同じ Worker を自分の Cloudflare アカウントで運用し、端末ごとにトークンを発行することもできます。
 
@@ -13,6 +13,8 @@ Biscuit Sync は、Biscuit 2.2.14 以降で親タブ、グループ、端末に�
 1. 最新の構成がある端末で **設定 → 同期** を開き、同期先を変更します。公式サービスなら **Biscuit Sync（新版）→ 新規登録** を選びます。自分のサーバーを使う場合は、以下の手順で接続します。
 2. 両方の構成を比較し、**この端末からコピー** を選びます。
 3. ほかの端末では同じアカウントにログインします。セルフホストの場合は同じ所有者 ID に紐づく端末ごとのトークンを使います。ログイン後、クラウドから構成を復元します。クラウドが空の場合は操作を中断して、最初の端末を確認します。
+
+別の端末でも、同じメールアドレスでのコード送信は1分以上間隔を空けてください。コード入力後に新規登録が中断した場合は、同じアドレスでログインをお試しください。
 
 新版と従来版の間で変更は反映されません。新版から従来版に戻すと、従来版は復元専用になります。詳細は[切り替えのご案内](https://github.com/agata/dl.biscuit/releases/tag/2.2.14)をご覧ください。
 
@@ -42,13 +44,16 @@ npx cf deploy
 以下の `OWNER_ID` と `DB_ID` を置き換えます。鍵は入力内容が非表示になるプロンプトで入力します。生成される SQL に含まれるのは鍵のハッシュ値だけです。鍵をシェル履歴、ログ、URL に残さないでください。
 
 ```bash
-set +x
-read -rs -p "Device key: " device_key
-if sql=$(printf '%s' "$device_key" | node tools/device.mjs issue OWNER_ID); then
-  npx cf d1 query DB_ID --sql "$sql"
-fi
-unset device_key sql
+(
+  set +x
+  set -eo pipefail
+  read -rs -p "Device key: " device_key
+  sql=$(printf '%s' "$device_key" | node tools/device.mjs issue OWNER_ID)
+  npx cf d1 query DB_ID --sql "$sql" | node tools/device.mjs check
+)
 ```
+
+端末1件の変更を確認できた場合にだけ `Device change confirmed.` と表示されます。失敗した場合は再試行の前にデータベース、所有者、状態、鍵を確認してください。停止中の所有者への発行や、存在しない鍵・取り消し済みの鍵の取り消しは成功扱いになりません。
 
 ### 3. Biscuit から接続する
 

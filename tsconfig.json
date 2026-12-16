@@ -4,5 +4,5 @@
     "moduleResolution": "bundler", "lib": ["ES2022"], "skipLibCheck": true,
     "allowImportingTsExtensions": true, "types": ["@cloudflare/workers-types"]
   },
-  "include": ["src"]
+  "include": ["src", "tools/production-target.ts"]
 }

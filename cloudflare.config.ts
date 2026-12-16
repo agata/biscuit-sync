@@ -1,3 +1,4 @@
+import { productionTarget } from './tools/production-target.ts';
 import { bindings, defineConfig, exports } from 'cf/config';
 import * as entrypoint from './src/index.ts' with { type: 'cf-worker' };
 
@@ -12,13 +13,9 @@ function staging() {
 }
 
 export default defineConfig(({ mode }) => {
-    const production = mode === 'production' && process.env.SYNC_PRODUCTION_HOST !== undefined;
+    const production = mode === 'production' ? productionTarget(process.env) : undefined;
     const qa = mode === 'qa' ? staging() : undefined;
-    const target = production ? {
-        host: process.env.SYNC_PRODUCTION_HOST!, id: process.env.SYNC_PRODUCTION_DATABASE_ID!,
-    } : qa;
-    if (production && (!/^sync[.][a-z0-9.-]+$/.test(target!.host)
-        || !/^[0-9a-f-]{36}$/.test(target!.id))) throw Error('Invalid production domain or D1 ID');
+    const target = production ?? qa;
     const email = mode === 'email' || !!target;
     return {
         worker: {
@@ -41,7 +38,7 @@ export default defineConfig(({ mode }) => {
                     SESSION_KEY: bindings.secret(),
                     TURNSTILE_SECRET: bindings.secret(),
                 } : {}),
-                ALLOW_REGISTRATION: bindings.text(production && process.env.SYNC_ALLOW_REGISTRATION === 'true' ? 'true' : 'false'),
+                ALLOW_REGISTRATION: bindings.text(production?.registration ? 'true' : 'false'),
                 SEND_LIMIT: bindings.rateLimit({ namespace: production ? '41801' : qa ? '41701' : '31001', simple: { limit: 6, period: 60 } }),
                 VERIFY_LIMIT: bindings.rateLimit({ namespace: production ? '41802' : qa ? '41702' : '31002', simple: { limit: 30, period: 60 } }),
                 REFRESH_LIMIT: bindings.rateLimit({ namespace: production ? '41803' : qa ? '41703' : '31003', simple: { limit: 90, period: 60 } }),

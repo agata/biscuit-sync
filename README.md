@@ -1,6 +1,6 @@
 # Biscuit Sync
 
-**English** · [日本語](README.ja.md)
+**English** · [日本語](README.ja.md) · [Changelog](CHANGELOG.md)
 
 Biscuit Sync keeps parent tabs, groups and portable settings in sync across devices running Biscuit 2.2.14 or later. You can use the official service with an email code or run the same Worker on your own Cloudflare account with a separate token for each device.
 
@@ -13,6 +13,8 @@ Accounts and workspaces do not transfer automatically. Back up each device and p
 1. On the device with the latest setup, open **Settings → Sync** and change the destination. For the official service, choose **Biscuit Sync (new) → Create account**. To use your own server, follow the instructions below.
 2. Compare both configurations and copy **from this device**.
 3. On each remaining device, sign in to the same new account or use its own token for the same workspace. Restore **from the cloud**. If the cloud is empty, stop and check the first device.
+
+Wait at least one minute between code requests for the same email address, including on other devices. If registration was interrupted after entering your code, try signing in with that address.
 
 The two services do not exchange updates. If you switch back to the previous service, you can only restore from it. See the [switching guide](https://github.com/agata/dl.biscuit/releases/tag/2.2.14) for details.
 
@@ -42,13 +44,16 @@ Use a password manager to generate and store a different cryptographically secur
 Replace `OWNER_ID` and `DB_ID` below. Enter the key at the hidden prompt. The helper includes only its digest in the SQL. Keep keys out of shell history, logs and URLs.
 
 ```bash
-set +x
-read -rs -p "Device key: " device_key
-if sql=$(printf '%s' "$device_key" | node tools/device.mjs issue OWNER_ID); then
-  npx cf d1 query DB_ID --sql "$sql"
-fi
-unset device_key sql
+(
+  set +x
+  set -eo pipefail
+  read -rs -p "Device key: " device_key
+  sql=$(printf '%s' "$device_key" | node tools/device.mjs issue OWNER_ID)
+  npx cf d1 query DB_ID --sql "$sql" | node tools/device.mjs check
+)
 ```
+
+Only `Device change confirmed.` confirms a single device change. If the check fails, verify the database, owner, status and key before retrying. A suspended owner cannot receive a key. Revoking an unknown or already revoked key does not confirm a change.
 
 ### 3. Connect Biscuit
 

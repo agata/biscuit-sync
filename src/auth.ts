@@ -96,13 +96,29 @@ async function deliver(env: Env, email: string, purpose: 'login' | 'register', i
     ]);
     if (!reservation.results.length) return;
     const action = purpose === 'login' ? 'sign in' : 'create an account';
+    const setup = purpose === 'register'
+        ? '\n\nWait at least a minute after this email before requesting a code on another device.'
+            + ' If registration was interrupted after entering this code, try signing in.'
+            + '\n別の端末では、このメールの送信から1分以上待ってからコードをリクエストしてください。'
+            + 'コード入力後に登録が中断した場合は、ログインをお試しください。'
+        : '';
     await env.MAILER.send({
         from: env.MAIL_FROM, to: email, subject: 'Biscuit Sync verification code',
         text: 'Use this code to ' + action + ' in Biscuit Sync. It expires in 5 minutes.\n\n' + code
             + '\n\nDo not share this code. If you did not request it, ignore this email.'
-            + '\n\nBiscuit Syncの確認コードです。有効期限は5分です。誰にも伝えないでください。心当たりがない場合は破棄してください。',
+            + '\n\nBiscuit Syncの確認コードです。有効期限は5分です。誰にも伝えないでください。心当たりがない場合は破棄してください。' + setup,
     });
-    await db.prepare('UPDATE email_challenges SET sent=1 WHERE id=?').bind(id).run();
+    // The provider already accepted the message. Retry only the idempotent marker.
+    for (const delay of [0, 100, 400]) {
+        if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+        try {
+            await db.prepare('UPDATE email_challenges SET sent=1 WHERE id=?').bind(id).run();
+            return;
+        } catch {
+            // Never include database errors, codes or recipient details in logs.
+        }
+    }
+    console.warn('email challenge delivery marker unavailable');
 }
 
 auth.get('/challenge', c => {

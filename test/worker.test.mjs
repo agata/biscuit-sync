@@ -162,3 +162,42 @@ test('Biscuit Sync API with local Workers, D1 and Durable Objects', { timeout: 5
         assert.deepEqual(desktop('verify', back.state), updated);
     });
 });
+
+test('device CLI requires exactly one changed device in the D1 response', async t => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const { spawnSync } = await import('node:child_process');
+    const db = new DatabaseSync(':memory:');
+    t.after(() => db.close());
+    for (const file of ['0001', '0002']) db.exec(await readFile('migrations/' + file + '.sql', 'utf8'));
+    db.exec("INSERT INTO owners VALUES('suspended','blocked')");
+    const key = randomBytes(32).toString('hex');
+    const check = input => spawnSync(process.execPath, ['tools/device.mjs', 'check'], { input }).status;
+    const change = (action, owner) => {
+        const sql = execFileSync(process.execPath, ['tools/device.mjs', action, owner], { input: key, encoding: 'utf8' });
+        const batch = sql.split(';').filter(s => s.trim()).map(s => ({ success: true, results: db.prepare(s).all() }));
+        return check(JSON.stringify(batch));
+    };
+    assert.equal(change('issue', 'suspended'), 1);
+    assert.equal(change('issue', 'active'), 0);
+    assert.equal(change('revoke', 'wrong'), 1);
+    assert.equal(db.prepare('SELECT revoked FROM devices').get().revoked, 0);
+    assert.equal(change('revoke', 'active'), 0);
+    assert.equal(db.prepare('SELECT revoked FROM devices').get().revoked, 1);
+    assert.equal(change('revoke', 'active'), 1);
+    assert.equal(check(''), 1);
+    assert.equal(check('[{"results":[{"device_changed":1},{"device_changed":1}]}]'), 1);
+});
+
+test('partial production settings cannot select the device Worker', async () => {
+    const { productionTarget } = await import('../tools/production-target.ts');
+    const host = 'sync.example.invalid', id = randomUUID();
+    const full = { SYNC_PRODUCTION_HOST: host, SYNC_PRODUCTION_DATABASE_ID: id };
+    assert.equal(productionTarget({}), undefined);
+    for (const env of [
+        { SYNC_PRODUCTION_DATABASE_ID: id }, { SYNC_PRODUCTION_HOST: host }, { SYNC_ALLOW_REGISTRATION: 'true' },
+        { ...full, SYNC_PRODUCTION_HOST: '' }, { ...full, SYNC_PRODUCTION_DATABASE_ID: '-'.repeat(36) },
+        { ...full, SYNC_ALLOW_REGISTRATION: 'yes' },
+    ]) assert.throws(() => productionTarget(env), /production configuration/);
+    assert.deepEqual(productionTarget(full), { host, id, registration: false });
+    assert.deepEqual(productionTarget({ ...full, SYNC_ALLOW_REGISTRATION: 'true' }), { host, id, registration: true });
+});

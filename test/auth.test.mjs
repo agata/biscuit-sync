@@ -25,8 +25,22 @@ export default {
             return { messageId: 'test' };
         }};
         let queries = 0;
+        let transientFailures = Number(env.MARKER_FAILURES);
         const db = {
-            prepare(query) { queries++; return env.DB.prepare(query); },
+            prepare(query) {
+                queries++;
+                if (query.includes('SET sent=1') && transientFailures-- > 0) {
+                    throw Error('temporary marker failure');
+                }
+                const stmt = env.DB.prepare(query);
+                if (env.EXPIRE_ON_WRITE && /^(INSERT INTO|UPDATE) states/.test(query)) {
+                    return { bind: (...params) => ({ async first() {
+                        await env.DB.prepare('UPDATE devices SET expires=unixepoch()-1').run();
+                        return stmt.bind(...params).first();
+                    } }) };
+                }
+                return stmt;
+            },
             batch(statements) { return env.DB.batch(statements); },
         };
         const res = await worker.fetch(request, { ...env, DB: db, MAILER: mail }, {
@@ -38,7 +52,7 @@ export default {
     }
 };`;
 
-async function harness(t, registration = false) {
+async function harness(t, registration = false, { markerFailures = 0, expireOnWrite = false } = {}) {
     const output = '.cloudflare/output/v1/workers/default/';
     const config = JSON.parse(await readFile(output + 'worker.config.json', 'utf8'));
     assert.equal(config.env.AUTH_MODE.value, 'email');
@@ -64,12 +78,16 @@ async function harness(t, registration = false) {
         d1Databases: ['DB'], durableObjects: { ROOM: { className: 'Room', useSQLite: true } }, ratelimits,
         bindings: {
             AUTH_MODE: 'email', ALLOW_REGISTRATION: String(registration),
+            MARKER_FAILURES: String(markerFailures), EXPIRE_ON_WRITE: expireOnWrite,
             MAIL_FROM: example('sender'), ADDRESS_KEY: key, CODE_KEY: random(), SESSION_KEY: random(),
             TURNSTILE_HOST: host, TURNSTILE_SITE_KEY: 'example-key', TURNSTILE_SECRET: random(),
         },
         serviceBindings: { INBOX: async req => {
             const { to, text } = await req.json();
             if (to === example('failure')) return new Response(null, { status: 503 });
+            if (text.includes('create an account')) {
+                assert.ok(text.includes('another device') && text.includes('ログインをお試し'));
+            }
             const code = text.match(/^\d{8}$/m)?.[0];
             if (!code || !to.endsWith('@example.invalid')) throw Error('unexpected message');
             inbox.set(to, [...(inbox.get(to) ?? []), code]);
@@ -457,4 +475,59 @@ test('registration quota reserves capacity for logins, then expires', async t =>
     await db.prepare('UPDATE email_challenges SET created=created-86401').run();
     await request(example('new'), 'register');
     assert.equal(inbox.size, 2);
+});
+
+test('delivery marker retries never resend mail and permanent failure remains closed', async t => {
+    for (const markerFailures of [1, 2, 3]) {
+        const { seed, request, verify, inbox, db } = await harness(t, false, { markerFailures });
+        await seed('marker');
+        const email = example('marker');
+        const id = await request(email);
+        assert.equal(inbox.get(email).length, 1);
+        assert.equal((await db.prepare('SELECT count(*) n FROM email_challenges').first()).n, 1);
+        const result = await verify(id, inbox.get(email)[0]);
+        assert.equal(result.status, markerFailures < 3 ? 200 : 401);
+    }
+});
+
+test('lost registration response recovers by sign-in after the shared cooldown', async t => {
+    const { request, verify, inbox, db, call } = await harness(t, true);
+    const email = example('interrupted');
+    const id = await request(email, 'register');
+    const first = await verify(id, inbox.get(email)[0]);
+    assert.equal(first.status, 200);
+    await first.body.cancel();
+    assert.equal((await verify(id, inbox.get(email)[0])).status, 401);
+    await request(email);
+    assert.equal(inbox.get(email).length, 1);
+    await db.prepare('UPDATE email_challenges SET created=created-61').run();
+    await request(email, 'register');
+    assert.equal(inbox.get(email).length, 1);
+    const next = await request(email);
+    assert.equal(inbox.get(email).length, 2);
+    const login = await verify(next, inbox.get(email)[1]);
+    assert.equal(login.status, 200);
+    assert.equal((await call('sync', null, (await login.json()).accessToken)).status, 200);
+    assert.equal((await db.prepare('SELECT count(*) n FROM owners').first()).n, 1);
+});
+
+test('expiry during initial and subsequent saves returns 401 and leaves data unchanged', async t => {
+    const { request, verify, inbox, db, call, seed } = await harness(t, false, { expireOnWrite: true });
+    const workspace = { settings: { generals: {}, notifications: {}, shortcuts: {}, extensions: {} }, tabGroups: [] };
+    for (const baseRevision of [0, 1]) {
+        const name = 'expire' + baseRevision;
+        const owner = await seed(name);
+        if (baseRevision) {
+            await db.prepare('INSERT INTO states(owner,revision,updated,workspace) VALUES(?,1,?,?)')
+                .bind(owner, new Date().toISOString(), JSON.stringify(workspace)).run();
+        }
+        const id = await request(example(name));
+        const session = await (await verify(id, inbox.get(example(name))[0])).json();
+        const write = await call('sync', { schemaVersion: 1, changeId: randomUUID(), baseRevision, workspace },
+            session.accessToken, undefined, 'PUT');
+        assert.equal(write.status, 401);
+        const row = await db.prepare('SELECT revision FROM states WHERE owner=?').bind(owner).first();
+        assert.equal(row?.revision ?? 0, baseRevision);
+        assert.equal((await call('auth/refresh', { refreshToken: session.refreshToken })).status, 200);
+    }
 });

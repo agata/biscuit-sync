@@ -12,6 +12,7 @@ const activeDevice = `SELECT devices.owner, devices.digest, devices.session_id F
     WHERE digest=? AND kind=? AND revoked=0 AND expires>unixepoch() AND status='active'
     AND (kind='device' OR EXISTS (SELECT 1 FROM email_identities WHERE owner=devices.owner AND verified=1))`;
 const sameDevice = activeDevice + ' AND devices.owner=?';
+const stateForDevice = `SELECT s.* FROM (${sameDevice}) d LEFT JOIN states s ON s.owner=d.owner`;
 function snapshot(row: Row) {
     return { schemaVersion: 1, revision: row.revision, updatedAt: row.updated, workspace: JSON.parse(row.workspace) };
 }
@@ -43,7 +44,7 @@ app.post('/v1/logout', async c => {
 
 app.get('/v1/sync', async c => {
     const d = c.get('device');
-    const row = await c.env.DB.prepare(`SELECT s.* FROM (${sameDevice}) d LEFT JOIN states s ON s.owner=d.owner`)
+    const row = await c.env.DB.prepare(stateForDevice)
         .bind(d.digest, mode(c.env), d.owner).first<Row>();
     if (!row) return c.json({ error: 'unauthorized' }, 401);
     return c.json({ state: row.revision === null ? null : snapshot(row) });
@@ -74,9 +75,12 @@ app.put('/v1/sync', bodyLimit({ maxSize: MAX_BYTES, onError: c => c.json({ error
             .bind(updated, workspace, changeId, fingerprint, owner, baseRevision, changeId, digest, mode(c.env), owner);
     const row = await stmt.first<Row>();
     if (!row) {
-        const current = await c.env.DB.prepare(`SELECT * FROM states WHERE owner=? AND EXISTS (${sameDevice})`)
-            .bind(owner, digest, mode(c.env), owner).first<Row>();
-        if (current && current.revision === baseRevision + 1 && current.last_change === changeId
+        // The session can expire between middleware and the conditional write.
+        // Distinguish that case from a valid device with no state or a stale revision.
+        const current = await c.env.DB.prepare(stateForDevice)
+            .bind(digest, mode(c.env), owner).first<Row>();
+        if (!current) return c.json({ error: 'unauthorized' }, 401);
+        if (current.revision === baseRevision + 1 && current.last_change === changeId
             && current.last_hash === fingerprint) return c.json({ state: snapshot(current) });
         return c.json({ error: 'conflict' }, 409);
     }
