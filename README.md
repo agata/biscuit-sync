@@ -10,11 +10,11 @@ Biscuit Sync keeps parent tabs, groups and portable settings in sync across devi
 
 Accounts and workspaces do not transfer automatically. Back up each device and pause edits on other devices. If your latest setup exists only in the previous cloud, restore it first.
 
-1. On the device with the latest setup, open **Settings → Sync** and change the destination. For the official service, choose **Biscuit Sync (new) → Create account**. To use your own server, follow the instructions below.
+1. On the device with the latest setup, open **Settings → Sync** and change the destination. For the official service, choose **Biscuit Sync (new)**. Enter your email and verify the code. This signs you in or creates your account on first use. In Biscuit 2.2.14, leave **Log in** selected. To use your own server, follow the instructions below.
 2. Compare both configurations and copy **from this device**.
 3. On each remaining device, sign in to the same new account or use its own token for the same workspace. Restore **from the cloud**. If the cloud is empty, stop and check the first device.
 
-Wait at least one minute between code requests for the same email address, including on other devices. If registration was interrupted after entering your code, try signing in with that address.
+Wait at least one minute between code requests for the same email address, including on other devices. If interrupted, request another code using the same address.
 
 The two services do not exchange updates. If you switch back to the previous service, you can only restore from it. See the [switching guide](https://github.com/agata/dl.biscuit/releases/tag/2.2.14) for details.
 

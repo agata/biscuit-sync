@@ -72,39 +72,42 @@ async function challengePassed(env: Env, proof: string, ip: string) {
 
 // The decision and the reservation share a single write. Unconfirmed, suspended and
 // review-only identities reserve their address but cannot receive a sign-in code.
-async function deliver(env: Env, email: string, purpose: 'login' | 'register', id: string) {
-    if (purpose === 'register' && env.ALLOW_REGISTRATION !== 'true') return;
+// Both legacy buttons use this flow. The identity, never the button, determines
+// which owner and quota apply. Only successful verification can create an owner.
+async function deliver(env: Env, email: string, id: string) {
     const address = await addressKey(env.ADDRESS_KEY, email);
     const code = generateCode();
     const proof = await mac(env.CODE_KEY, id + ':' + code);
     const db = env.DB;
-    const [, , reservation] = await db.batch([
+    const [, , reservation] = await db.batch<{ purpose: 'login' | 'register' }>([
         db.prepare('DELETE FROM devices WHERE digest IN (SELECT digest FROM devices WHERE refresh_expires<=unixepoch() LIMIT 100)'),
         db.prepare('DELETE FROM email_challenges WHERE id IN (SELECT id FROM email_challenges WHERE created<=unixepoch()-86400 LIMIT 100)'),
         db.prepare(`INSERT INTO email_challenges(id,address,purpose,owner,proof,created)
-            SELECT ?,r.address,r.purpose,CASE WHEN r.purpose='login' THEN i.owner ELSE ? END,?,unixepoch()
-            FROM (SELECT ? AS address, ? AS purpose) r
+            SELECT ?,r.address,CASE WHEN i.owner IS NULL THEN 'register' ELSE 'login' END,
+                COALESCE(i.owner,?),?,unixepoch()
+            FROM (SELECT ? AS address) r
             LEFT JOIN email_identities i ON i.address=r.address LEFT JOIN owners o ON o.id=i.owner
-            WHERE ((r.purpose='login' AND i.verified=1 AND o.status='active')
-                OR (r.purpose='register' AND i.owner IS NULL))
+            WHERE ((i.verified=1 AND o.status='active')
+                OR (i.owner IS NULL AND ?=1
+                    AND (SELECT count(*) FROM email_challenges WHERE purpose='register' AND created>unixepoch()-86400)<750))
               AND NOT EXISTS(SELECT 1 FROM email_challenges WHERE address=r.address AND created>unixepoch()-60)
               AND (SELECT count(*) FROM email_challenges WHERE address=r.address AND created>unixepoch()-3600)<5
               AND (SELECT count(*) FROM email_challenges WHERE created>unixepoch()-60)<60
               AND (SELECT count(*) FROM email_challenges WHERE created>unixepoch()-86400)<950
-              AND (r.purpose='login' OR (SELECT count(*) FROM email_challenges WHERE purpose='register' AND created>unixepoch()-86400)<750)
-            RETURNING id`).bind(id, crypto.randomUUID(), proof, address, purpose),
+            RETURNING purpose`).bind(id, crypto.randomUUID(), proof, address, env.ALLOW_REGISTRATION === 'true' ? 1 : 0),
     ]);
-    if (!reservation.results.length) return;
-    const action = purpose === 'login' ? 'sign in' : 'create an account';
+    const purpose = reservation.results[0]?.purpose;
+    if (!purpose) return;
+    const action = purpose === 'login' ? 'sign in to Biscuit Sync' : 'create a Biscuit Sync account';
     const setup = purpose === 'register'
         ? '\n\nWait at least a minute after this email before requesting a code on another device.'
-            + ' If registration was interrupted after entering this code, try signing in.'
-            + '\n別の端末では、このメールの送信から1分以上待ってからコードをリクエストしてください。'
-            + 'コード入力後に登録が中断した場合は、ログインをお試しください。'
+            + ' If interrupted, request a new code with the same address.'
+            + '\n初回はコードの確認後にアカウントを作成します。別の端末でのコード送信は1分以上お待ちください。'
+            + '中断した場合は同じアドレスでコードを再送してください。'
         : '';
     await env.MAILER.send({
         from: env.MAIL_FROM, to: email, subject: 'Biscuit Sync verification code',
-        text: 'Use this code to ' + action + ' in Biscuit Sync. It expires in 5 minutes.\n\n' + code
+        text: 'Use this code to ' + action + '. It expires in 5 minutes.\n\n' + code
             + '\n\nDo not share this code. If you did not request it, ignore this email.'
             + '\n\nBiscuit Syncの確認コードです。有効期限は5分です。誰にも伝えないでください。心当たりがない場合は破棄してください。' + setup,
     });
@@ -179,7 +182,7 @@ auth.post('/request', async c => {
     }
     const challengeId = await issueChallenge(env.CODE_KEY);
     // Do not expose eligibility, throttling by address, or provider latency to the caller.
-    c.executionCtx.waitUntil(deliver(env, email, input.purpose, challengeId)
+    c.executionCtx.waitUntil(deliver(env, email, challengeId)
         .catch(() => console.warn('email challenge delivery unavailable')));
     return c.json({ challengeId, expiresIn: lifetime }, 202);
 });

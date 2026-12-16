@@ -22,7 +22,11 @@ function room(ctx: { exports?: unknown }, owner: string) {
 }
 
 app.onError((_error, c) => c.json({ error: 'unavailable' }, 503));
-app.get('/v1/info', c => c.json({ api: 1, schemaVersion: 1, auth: [mode(c.env)], registration: mode(c.env) === 'email' && c.env.ALLOW_REGISTRATION === 'true', maxBytes: MAX_BYTES }));
+app.get('/v1/info', c => {
+    const authMode = mode(c.env);
+    const registration = authMode === 'email' && c.env.ALLOW_REGISTRATION === 'true';
+    return c.json({ api: 1, schemaVersion: 1, auth: [authMode], registration, autoRegistration: registration, maxBytes: MAX_BYTES });
+});
 app.route('/v1/auth', auth);
 app.use('/v1/*', async (c, next) => {
     const match = /^Bearer ([a-f0-9.]{64,129})$/.exec(c.req.header('Authorization') ?? '');

@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.2.0](https://github.com/agata/biscuit-sync/tree/v0.2.0) — 2026-12-17
+
+- Email sign-in now creates an account for an unused address only after successful code verification when registration is open. Both buttons in Biscuit 2.2.14 work with the same account.
+- The Worker selects the quota from the stored identity. Existing account restrictions, request limits, sessions and workspaces are preserved. No migration or new keys are needed.
+- `GET /v1/info` advertises `autoRegistration` for clients that can use a single form. Device-token authentication and the previous sync service are unchanged.
+
 ## [0.1.0](https://github.com/agata/biscuit-sync/tree/v0.1.0) — 2026-12-17
 
 First tagged server release. Compatible with Biscuit 2.2.14 and later. Existing deployments can keep their D1 database, keys and active sessions. No database migration is required.

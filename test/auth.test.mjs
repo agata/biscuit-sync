@@ -85,8 +85,8 @@ async function harness(t, registration = false, { markerFailures = 0, expireOnWr
         serviceBindings: { INBOX: async req => {
             const { to, text } = await req.json();
             if (to === example('failure')) return new Response(null, { status: 503 });
-            if (text.includes('create an account')) {
-                assert.ok(text.includes('another device') && text.includes('ログインをお試し'));
+            if (text.includes('create a Biscuit Sync account')) {
+                assert.ok(text.includes('another device') && text.includes('確認後にアカウントを作成'));
             }
             const code = text.match(/^\d{8}$/m)?.[0];
             if (!code || !to.endsWith('@example.invalid')) throw Error('unexpected message');
@@ -142,7 +142,9 @@ test('existing verified identity resumes the same owner once; refresh rotates an
     assert.equal(challenge.status, 200);
     assert.match(challenge.headers.get('content-security-policy'), /frame-ancestors 'none'/);
     assert.match(await challenge.text(), /data-action="biscuit_sync_email"/);
-    assert.equal((await (await call('info')).json()).registration, false);
+    const info = await (await call('info')).json();
+    assert.equal(info.registration, false);
+    assert.equal(info.autoRegistration, false);
     const owner = await seed('alice');
     await db.prepare("INSERT INTO states(owner,revision,updated,workspace) VALUES(?,9,'2026-12-10','{}')").bind(owner).run();
     const id = await request(' ALICE@example.invalid ');
@@ -204,11 +206,13 @@ test('uniform receipts, blocked identities, pre-registration and provider failur
     assert.equal((await call('sync', null, device)).status, 401);
 });
 
-test('explicit registration does not take over migrated, suspended or pending owners', async t => {
+test('unified requests never enroll suspended or pending owners and only issue one session per code', async t => {
     const { seed, inbox, request, verify, db } = await harness(t, true);
-    for (const status of ['active','blocked','review','unverified']) {
-        await seed(status, status);
+    await seed('pending', 'active', 0);
+    for (const status of ['blocked','review','unverified','pending']) {
+        if (status !== 'pending') await seed(status, status);
         await request(example(status), 'register');
+        await request(example(status), 'login');
     }
     assert.equal(inbox.size, 0);
     const email = example('signup');
@@ -468,9 +472,10 @@ test('registration quota reserves capacity for logins, then expires', async t =>
         INSERT INTO email_challenges(id,address,purpose,owner,proof,created)
         SELECT 'reservation'||x,'addr'||x,'register','test','test',unixepoch()-7200 FROM n`).run();
     await request(example('new'), 'register');
+    await request(example('new-login'), 'login');
     assert.equal(inbox.size, 0);
     await seed('existing');
-    await request(example('existing'));
+    await request(example('existing'), 'register');
     assert.equal(inbox.size, 1);
     await db.prepare('UPDATE email_challenges SET created=created-86401').run();
     await request(example('new'), 'register');
@@ -501,9 +506,7 @@ test('lost registration response recovers by sign-in after the shared cooldown',
     await request(email);
     assert.equal(inbox.get(email).length, 1);
     await db.prepare('UPDATE email_challenges SET created=created-61').run();
-    await request(email, 'register');
-    assert.equal(inbox.get(email).length, 1);
-    const next = await request(email);
+    const next = await request(email, 'register');
     assert.equal(inbox.get(email).length, 2);
     const login = await verify(next, inbox.get(email)[1]);
     assert.equal(login.status, 200);
@@ -529,5 +532,53 @@ test('expiry during initial and subsequent saves returns 401 and leaves data unc
         const row = await db.prepare('SELECT revision FROM states WHERE owner=?').bind(owner).first();
         assert.equal(row?.revision ?? 0, baseRevision);
         assert.equal((await call('auth/refresh', { refreshToken: session.refreshToken })).status, 200);
+    }
+});
+
+test('login creates an owner only after verification and both legacy buttons reuse the same workspace', async t => {
+    const { request, verify, inbox, db, call } = await harness(t, true);
+    const email = example('unified');
+    const info = await (await call('info')).json();
+    assert.equal(info.autoRegistration, true);
+    const id = await request(email);
+    const code = inbox.get(email)[0];
+    assert.equal((await db.prepare('SELECT purpose FROM email_challenges').first()).purpose, 'register');
+    assert.equal((await verify(id, code === '00000000' ? '00000001' : '00000000')).status, 401);
+    assert.equal((await db.prepare('SELECT count(*) n FROM owners').first()).n, 0);
+    assert.equal((await db.prepare('SELECT count(*) n FROM email_identities').first()).n, 0);
+    const first = await verify(id, code);
+    assert.equal(first.status, 200);
+    const a = await first.json();
+    const workspace = { settings: { generals: {}, notifications: {}, shortcuts: {}, extensions: {} },
+        tabGroups: [{ name: 'Keep', id: 'group', shared: false, tabs: [] }] };
+    const saved = await call('sync', { schemaVersion: 1, baseRevision: 0, changeId: randomUUID(), workspace },
+        a.accessToken, undefined, 'PUT');
+    assert.equal(saved.status, 200);
+    for (const purpose of ['register', 'login']) {
+        await db.prepare('UPDATE email_challenges SET created=created-61').run();
+        const next = await request(email.toUpperCase(), purpose);
+        const row = await db.prepare('SELECT purpose FROM email_challenges WHERE id=?').bind(next).first();
+        assert.equal(row.purpose, 'login');
+        const result = await verify(next, inbox.get(email).at(-1));
+        assert.equal(result.status, 200);
+        const b = await result.json();
+        assert.equal(b.owner, a.owner);
+        const { state } = await (await call('sync', null, b.accessToken)).json();
+        assert.equal(state.revision, 1);
+        assert.deepEqual(state.workspace, workspace);
+    }
+    assert.equal((await db.prepare('SELECT count(*) n FROM owners').first()).n, 1);
+});
+
+test('two pending first sign-ins cannot overwrite each other or claim another owner', async t => {
+    const { request, verify, inbox, db } = await harness(t, true);
+    const email = example('two-pending');
+    const first = await request(email);
+    await db.prepare('UPDATE email_challenges SET created=created-61').run();
+    const second = await request(email, 'register');
+    const results = await Promise.all([verify(first, inbox.get(email)[0]), verify(second, inbox.get(email)[1])]);
+    assert.deepEqual(results.map(r => r.status).sort(), [200, 401]);
+    for (const table of ['owners', 'email_identities', 'devices']) {
+        assert.equal((await db.prepare('SELECT count(*) n FROM ' + table).first()).n, 1);
     }
 });
